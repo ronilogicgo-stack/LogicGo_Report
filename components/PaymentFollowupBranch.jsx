@@ -490,8 +490,8 @@ export default function PaymentFollowupBranch({ branchId, branchName, canEdit })
       "Last Bill", "Received", "Due", "Status", "Ledger Due", "Note",
       "1st Followup", "2nd Followup", "3rd Followup", "4th Followup", "5th Followup",
     ];
-    const rows = filteredSorted.map((r) => [
-      r.serial, r.executive_name, r.company_name, r.phone_number,
+    const rows = filteredSorted.map((r, idx) => [
+      idx + 1, r.executive_name, r.company_name, r.phone_number,
       r.area, r.location, r.last_bill, r.received_amount, r.due_amount, r.payment_status,
       r.ledger_due, r.note,
       r.followup_date_1, r.followup_date_2, r.followup_date_3, r.followup_date_4, r.followup_date_5,
