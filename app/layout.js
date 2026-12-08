@@ -1,18 +1,4 @@
-import { Inter, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
-
-const inter = Inter({
-  subsets: ["latin"],
-  variable: "--font-ui",
-  display: "swap",
-});
-
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
-  variable: "--font-numeric",
-  display: "swap",
-  weight: ["500", "700"],
-});
 
 export const metadata = {
   title: "Sales Tracker",
@@ -38,7 +24,21 @@ export const viewport = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`}>
+    <html
+      lang="en"
+      style={{
+        "--font-ui": "'Inter'",
+        "--font-numeric": "'JetBrains Mono'",
+      }}
+    >
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&family=JetBrains+Mono:wght@500;700&display=swap"
+        />
+      </head>
       <body className="min-h-screen bg-slate-50 text-slate-900">{children}</body>
     </html>
   );
