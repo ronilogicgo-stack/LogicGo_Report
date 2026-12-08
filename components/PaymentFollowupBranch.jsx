@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
+import { useEffect, useState, useCallback, useMemo, useRef } from "react";
 import { Phone, MessageCircle } from "lucide-react";
 import { createClient } from "@/lib/supabaseClient";
 import { fmt, sortFollowups, followupPriority } from "@/lib/calculations";
@@ -22,10 +22,10 @@ function normalizePhone(raw) {
 
 function PhoneActions({ phone }) {
   const normalized = normalizePhone(phone);
-  if (!normalized) return <span>{phone || "-"}</span>;
+  if (!normalized) return <span className="block truncate">{phone || "-"}</span>;
   return (
-    <span className="inline-flex items-center gap-2">
-      <span>{phone}</span>
+    <span className="inline-flex items-center gap-2 max-w-full min-w-0">
+      <span className="truncate">{phone}</span>
       <a
         href={`tel:+${normalized}`}
         title="Call"
@@ -73,7 +73,16 @@ function TruncatedText({ text, words, chars, className = "" }) {
  * (like a spreadsheet) - Enter saves, Escape cancels, clicking away
  * saves. Only rendered as editable when the caller has edit rights;
  * viewers just see the plain static cell. */
-function EditableCell({ value, onSave, type = "text", options, className = "", format }) {
+function EditableCell({
+  value,
+  onSave,
+  type = "text",
+  options,
+  className = "",
+  tdStyle,
+  format,
+  rowResizeHandle = null,
+}) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value ?? "");
 
@@ -84,11 +93,13 @@ function EditableCell({ value, onSave, type = "text", options, className = "", f
   if (!editing) {
     return (
       <td
-        className={`${className} cursor-pointer hover:bg-black/5`}
+        style={tdStyle}
+        className={`${className} relative overflow-hidden cursor-pointer hover:bg-black/5`}
         onDoubleClick={() => setEditing(true)}
         title="Double-click to edit"
       >
         {format ? format(value) : value || value === 0 ? String(value) : "-"}
+        {rowResizeHandle}
       </td>
     );
   }
@@ -99,11 +110,11 @@ function EditableCell({ value, onSave, type = "text", options, className = "", f
   }
 
   return (
-    <td className={className}>
+    <td style={tdStyle} className={`${className} relative overflow-hidden`}>
       {type === "select" ? (
         <select
           autoFocus
-          className="border border-slate-400 rounded px-1 py-0.5 text-sm w-full"
+          className="border border-slate-400 rounded px-1 py-0.5 text-sm w-full min-w-0"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
@@ -122,7 +133,7 @@ function EditableCell({ value, onSave, type = "text", options, className = "", f
         <input
           autoFocus
           type={type}
-          className="border border-slate-400 rounded px-1 py-0.5 text-sm w-full"
+          className="border border-slate-400 rounded px-1 py-0.5 text-sm w-full min-w-0"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
@@ -132,6 +143,7 @@ function EditableCell({ value, onSave, type = "text", options, className = "", f
           }}
         />
       )}
+      {rowResizeHandle}
     </td>
   );
 }
@@ -223,6 +235,36 @@ const BADGE_LABEL = {
   normal: "On track",
 };
 
+const DEFAULT_COL_WIDTHS = {
+  sl: 52,
+  executive: 96,
+  company: 150,
+  phone: 175,
+  area: 120,
+  location: 155,
+  last_bill: 105,
+  received: 96,
+  due: 96,
+  status: 88,
+  ledger_due: 108,
+  note: 155,
+  latest_followup: 125,
+  priority: 110,
+  actions: 100,
+};
+const MIN_COL_WIDTH = 44;
+const MAX_COL_WIDTH = 800;
+const MIN_ROW_HEIGHT = 24;
+const MAX_ROW_HEIGHT = 400;
+const MIN_HEADER_HEIGHT = 28;
+const MAX_HEADER_HEIGHT = 160;
+
+function clampSize(val, min, max) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return null;
+  return Math.round(Math.min(max, Math.max(min, n)));
+}
+
 /**
  * The Payment Follow-Up table for ONE branch - shared by both the
  * Admin's view (which always has full edit rights over every branch)
@@ -249,6 +291,269 @@ export default function PaymentFollowupBranch({ branchId, branchName, canEdit })
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [colWidths, setColWidths] = useState(DEFAULT_COL_WIDTHS);
+  const [rowHeights, setRowHeights] = useState({});
+  const [headerHeight, setHeaderHeight] = useState(null);
+  const [resizingCol, setResizingCol] = useState(null);
+  const [resizingRow, setResizingRow] = useState(null);
+  const dragCleanupRef = useRef(null);
+
+  useEffect(() => {
+    try {
+      const savedCols = localStorage.getItem(`pf_col_widths_${branchId}`);
+      if (savedCols) {
+        const parsed = JSON.parse(savedCols);
+        if (parsed && typeof parsed === "object") {
+          const next = { ...DEFAULT_COL_WIDTHS };
+          for (const key of Object.keys(DEFAULT_COL_WIDTHS)) {
+            const clamped = clampSize(parsed[key], MIN_COL_WIDTH, MAX_COL_WIDTH);
+            if (clamped !== null) next[key] = clamped;
+          }
+          setColWidths(next);
+        }
+      } else {
+        setColWidths(DEFAULT_COL_WIDTHS);
+      }
+
+      const savedRows = localStorage.getItem(`pf_row_heights_${branchId}`);
+      if (savedRows) {
+        const parsed = JSON.parse(savedRows);
+        if (parsed && typeof parsed === "object") {
+          const next = {};
+          for (const [id, h] of Object.entries(parsed)) {
+            const clamped = clampSize(h, MIN_ROW_HEIGHT, MAX_ROW_HEIGHT);
+            if (clamped !== null) next[id] = clamped;
+          }
+          setRowHeights(next);
+        }
+      } else {
+        setRowHeights({});
+      }
+
+      const savedHeader = localStorage.getItem(`pf_header_height_${branchId}`);
+      if (savedHeader) {
+        setHeaderHeight(clampSize(savedHeader, MIN_HEADER_HEIGHT, MAX_HEADER_HEIGHT));
+      } else {
+        setHeaderHeight(null);
+      }
+    } catch {
+      // Ignore storage errors (e.g. private browsing).
+    }
+  }, [branchId]);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  const persistColWidths = useCallback(
+    (next) => {
+      try {
+        localStorage.setItem(`pf_col_widths_${branchId}`, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota/access errors.
+      }
+    },
+    [branchId]
+  );
+
+  const persistRowHeights = useCallback(
+    (next) => {
+      try {
+        localStorage.setItem(`pf_row_heights_${branchId}`, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota/access errors.
+      }
+    },
+    [branchId]
+  );
+
+  const persistHeaderHeight = useCallback(
+    (next) => {
+      try {
+        if (next === null) localStorage.removeItem(`pf_header_height_${branchId}`);
+        else localStorage.setItem(`pf_header_height_${branchId}`, String(next));
+      } catch {
+        // Ignore storage quota/access errors.
+      }
+    },
+    [branchId]
+  );
+
+  const beginDragResize = useCallback((cursor, onMove, onDone) => {
+    dragCleanupRef.current?.();
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = cursor;
+    document.body.style.userSelect = "none";
+
+    function cleanup() {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      onDone(false);
+      dragCleanupRef.current = null;
+    }
+
+    function onUp() {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      onDone(true);
+      dragCleanupRef.current = null;
+    }
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }, []);
+
+  const startColResize = useCallback(
+    (colKey, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const th = e.currentTarget.closest("th");
+      const startX = e.clientX;
+      const startWidth = th ? th.getBoundingClientRect().width : colWidths[colKey] ?? DEFAULT_COL_WIDTHS[colKey];
+      let latestWidths = null;
+
+      setResizingCol(colKey);
+      beginDragResize(
+        "col-resize",
+        (moveEvent) => {
+          const nextWidth = Math.round(
+            Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, startWidth + (moveEvent.clientX - startX)))
+          );
+          setColWidths((prev) => {
+            latestWidths = { ...prev, [colKey]: nextWidth };
+            return latestWidths;
+          });
+        },
+        (committed) => {
+          setResizingCol(null);
+          if (committed && latestWidths) persistColWidths(latestWidths);
+        }
+      );
+    },
+    [colWidths, persistColWidths, beginDragResize]
+  );
+
+  const resetColWidth = useCallback(
+    (colKey) => {
+      setColWidths((prev) => {
+        const next = { ...prev, [colKey]: DEFAULT_COL_WIDTHS[colKey] };
+        persistColWidths(next);
+        return next;
+      });
+    },
+    [persistColWidths]
+  );
+
+  const startRowResize = useCallback(
+    (rowId, e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const tr = e.currentTarget.closest("tr");
+      const startY = e.clientY;
+      const startHeight = tr ? tr.getBoundingClientRect().height : rowHeights[rowId] ?? 44;
+      let latestHeights = null;
+
+      setResizingRow(rowId);
+      beginDragResize(
+        "row-resize",
+        (moveEvent) => {
+          const nextHeight = Math.round(
+            Math.min(MAX_ROW_HEIGHT, Math.max(MIN_ROW_HEIGHT, startHeight + (moveEvent.clientY - startY)))
+          );
+          setRowHeights((prev) => {
+            latestHeights = { ...prev, [rowId]: nextHeight };
+            return latestHeights;
+          });
+        },
+        (committed) => {
+          setResizingRow(null);
+          if (committed && latestHeights) persistRowHeights(latestHeights);
+        }
+      );
+    },
+    [rowHeights, persistRowHeights, beginDragResize]
+  );
+
+  const resetRowHeight = useCallback(
+    (rowId) => {
+      setRowHeights((prev) => {
+        const next = { ...prev };
+        delete next[rowId];
+        persistRowHeights(next);
+        return next;
+      });
+    },
+    [persistRowHeights]
+  );
+
+  const startHeaderResize = useCallback(
+    (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const tr = e.currentTarget.closest("tr");
+      const startY = e.clientY;
+      const startHeight = tr ? tr.getBoundingClientRect().height : headerHeight ?? 44;
+      let latestHeight = null;
+
+      setResizingRow("__header__");
+      beginDragResize(
+        "row-resize",
+        (moveEvent) => {
+          latestHeight = Math.round(
+            Math.min(MAX_HEADER_HEIGHT, Math.max(MIN_HEADER_HEIGHT, startHeight + (moveEvent.clientY - startY)))
+          );
+          setHeaderHeight(latestHeight);
+        },
+        (committed) => {
+          setResizingRow(null);
+          if (committed && latestHeight !== null) persistHeaderHeight(latestHeight);
+        }
+      );
+    },
+    [headerHeight, persistHeaderHeight, beginDragResize]
+  );
+
+  const resetHeaderHeight = useCallback(() => {
+    setHeaderHeight(null);
+    persistHeaderHeight(null);
+  }, [persistHeaderHeight]);
+
+  const tableColumns = useMemo(
+    () => [
+      { key: "sl", label: "SL" },
+      { key: "executive", label: "Executive" },
+      { key: "company", label: "Company" },
+      { key: "phone", label: "Phone" },
+      { key: "area", label: "Area" },
+      { key: "location", label: "Location" },
+      { key: "last_bill", label: "Last Bill" },
+      { key: "received", label: "Received", alignRight: true },
+      { key: "due", label: "Due", alignRight: true },
+      { key: "status", label: "Status" },
+      { key: "ledger_due", label: "Ledger Due", alignRight: true },
+      { key: "note", label: "Note" },
+      { key: "latest_followup", label: "Latest Followup" },
+      { key: "priority", label: "Priority" },
+      ...(canEdit ? [{ key: "actions", label: "" }] : []),
+    ],
+    [canEdit]
+  );
+
+  const totalTableWidth = useMemo(
+    () => tableColumns.reduce((sum, col) => sum + (colWidths[col.key] ?? DEFAULT_COL_WIDTHS[col.key]), 0),
+    [tableColumns, colWidths]
+  );
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -739,71 +1044,197 @@ export default function PaymentFollowupBranch({ branchId, branchName, canEdit })
         <div className="print-area">
           {/* ---------- DESKTOP: table ---------- */}
           <div className="hidden lg:block bg-white rounded-xl border border-slate-200 shadow-sm overflow-auto max-h-[75vh]">
-            <table className="min-w-full text-sm [&_td]:align-middle [&_th]:align-middle [&_td]:whitespace-nowrap">
+            <table
+              style={{ width: `${totalTableWidth}px` }}
+              className="table-fixed text-sm [&_td]:align-middle [&_th]:align-middle"
+            >
+              <colgroup>
+                {tableColumns.map((col) => (
+                  <col
+                    key={col.key}
+                    style={{ width: `${colWidths[col.key] ?? DEFAULT_COL_WIDTHS[col.key]}px` }}
+                  />
+                ))}
+              </colgroup>
               <thead className="bg-slate-100 text-left">
-                <tr>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">SL</th>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">Executive</th>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">Company</th>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">Phone</th>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">Area</th>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">Location</th>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">Last Bill</th>
-                  <th className="p-3 text-right num sticky top-0 z-10 bg-slate-100">Received</th>
-                  <th className="p-3 text-right num sticky top-0 z-10 bg-slate-100">Due</th>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">Status</th>
-                  <th className="p-3 text-right num sticky top-0 z-10 bg-slate-100">Ledger Due</th>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">Note</th>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">Latest Followup</th>
-                  <th className="p-3 sticky top-0 z-10 bg-slate-100">Priority</th>
-                  {canEdit && <th className="p-3 sticky top-0 z-10 bg-slate-100"></th>}
+                <tr style={headerHeight ? { height: `${headerHeight}px` } : undefined}>
+                  {tableColumns.map((col) => {
+                    const headerPad =
+                      headerHeight === null
+                        ? "p-3"
+                        : headerHeight < 34
+                        ? "px-3 py-0.5"
+                        : "px-3 py-2";
+                    return (
+                      <th
+                        key={col.key}
+                        style={
+                          headerHeight
+                            ? { height: `${headerHeight}px`, maxHeight: `${headerHeight}px` }
+                            : undefined
+                        }
+                        className={`${headerPad} ${
+                          col.alignRight ? "text-right num" : ""
+                        } sticky top-0 z-10 bg-slate-100 border-r border-slate-200/80 last:border-r-0 select-none overflow-hidden`}
+                      >
+                        <span className="block truncate">{col.label}</span>
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          title="Drag to resize column (double-click to reset)"
+                          onPointerDown={(e) => startColResize(col.key, e)}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            resetColWidth(col.key);
+                          }}
+                          className="absolute top-0 right-0 bottom-0 w-2 cursor-col-resize z-30 group flex justify-end"
+                        >
+                          <span
+                            className={`w-0.5 h-full transition-colors ${
+                              resizingCol === col.key
+                                ? "bg-blue-600"
+                                : "group-hover:bg-blue-500"
+                            }`}
+                          />
+                        </div>
+                        <div
+                          role="separator"
+                          aria-orientation="horizontal"
+                          title="Drag to resize header height (double-click to reset)"
+                          onPointerDown={startHeaderResize}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            resetHeaderHeight();
+                          }}
+                          className="absolute bottom-0 left-0 right-2 h-1.5 cursor-row-resize z-20 group flex items-end"
+                        >
+                          <span
+                            className={`h-0.5 w-full transition-colors ${
+                              resizingRow === "__header__"
+                                ? "bg-blue-600"
+                                : "group-hover:bg-blue-500"
+                            }`}
+                          />
+                        </div>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody>
                 {filteredSorted.map((r, idx) => {
                   const priority = followupPriority(r);
                   const latest = getLatestFollowup(r);
+                  const customHeight = rowHeights[r.id];
+                  const isTallRow = customHeight !== undefined && customHeight > 52;
+                  const cellPad =
+                    customHeight === undefined
+                      ? "p-3"
+                      : customHeight < 30
+                      ? "px-3 py-0"
+                      : customHeight < 40
+                      ? "px-3 py-1"
+                      : "px-3 py-2";
+                  const cellWrap = isTallRow
+                    ? "whitespace-normal break-words"
+                    : "whitespace-nowrap";
+                  const cellCls = `${cellPad} ${cellWrap} border-r border-slate-200/50 last:border-r-0`;
+                  const tdStyle =
+                    customHeight !== undefined
+                      ? {
+                          height: `${customHeight}px`,
+                          maxHeight: `${customHeight}px`,
+                          lineHeight: customHeight < 34 ? "1.15" : undefined,
+                        }
+                      : undefined;
+                  const trStyle =
+                    customHeight !== undefined ? { height: `${customHeight}px` } : undefined;
+                  const textSpanCls = isTallRow
+                    ? "block whitespace-normal break-words"
+                    : "block truncate";
+
+                  const rowResizeHandle = (
+                    <div
+                      role="separator"
+                      aria-orientation="horizontal"
+                      title="Drag to resize row (double-click to reset)"
+                      onPointerDown={(e) => startRowResize(r.id, e)}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        resetRowHeight(r.id);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                      className="absolute bottom-0 left-0 right-0 h-1.5 cursor-row-resize z-10 group flex items-end"
+                    >
+                      <span
+                        className={`h-0.5 w-full transition-colors ${
+                          resizingRow === r.id ? "bg-blue-600" : "group-hover:bg-blue-500"
+                        }`}
+                      />
+                    </div>
+                  );
+
                   return (
-                    <tr key={r.id} className={`border-t ${ROW_TONE[priority]}`}>
-                      <td className="p-3 num">{idx + 1}</td>
+                    <tr key={r.id} style={trStyle} className={`border-t ${ROW_TONE[priority]}`}>
+                      <td style={tdStyle} className={`${cellCls} relative overflow-hidden num`}>
+                        {idx + 1}
+                        {rowResizeHandle}
+                      </td>
                       {canEdit ? (
                         <EditableCell
-                          className="p-3"
+                          className={cellCls}
+                          tdStyle={tdStyle}
                           value={r.executive_name || ""}
+                          format={(v) => (
+                            <span className={textSpanCls} title={v || ""}>
+                              {v || "-"}
+                            </span>
+                          )}
                           onSave={(v) => saveField(r, "executive_name", v)}
+                          rowResizeHandle={rowResizeHandle}
                         />
                       ) : (
-                        <td className="p-3">{r.executive_name || "-"}</td>
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden`}>
+                          <span className={textSpanCls} title={r.executive_name || ""}>
+                            {r.executive_name || "-"}
+                          </span>
+                          {rowResizeHandle}
+                        </td>
                       )}
-                      <td className="p-3">
+                      <td style={tdStyle} className={`${cellCls} relative overflow-hidden`}>
                         {canEdit ? (
                           <input
                             defaultValue={r.company_name}
+                            title={r.company_name}
                             onBlur={(e) => {
                               if (e.target.value !== r.company_name)
                                 saveField(r, "company_name", e.target.value);
                             }}
                             onKeyDown={(e) => e.key === "Enter" && e.target.blur()}
-                            className="font-medium border border-transparent hover:border-slate-300 focus:border-slate-400 rounded px-1 -mx-1 bg-transparent w-full"
+                            className="font-medium border border-transparent hover:border-slate-300 focus:border-slate-400 rounded px-1 -mx-1 bg-transparent w-full min-w-0"
                           />
                         ) : (
-                          <p className="font-medium">{r.company_name}</p>
+                          <p className={`font-medium ${textSpanCls}`} title={r.company_name}>
+                            {r.company_name}
+                          </p>
                         )}
+                        {rowResizeHandle}
                       </td>
-                      <td className="p-3">
+                      <td style={tdStyle} className={`${cellCls} relative overflow-hidden`}>
                         {canEdit ? (
-                          <span className="inline-flex items-center gap-2">
+                          <span className="flex items-center gap-2 w-full min-w-0">
                             <input
                               defaultValue={r.phone_number}
+                              title={r.phone_number}
                               onBlur={(e) => {
                                 if (e.target.value !== r.phone_number)
                                   saveField(r, "phone_number", e.target.value);
                               }}
                               onKeyDown={(e) => e.key === "Enter" && e.target.blur()}
-                              className="border border-transparent hover:border-slate-300 focus:border-slate-400 rounded px-1 -mx-1 bg-transparent w-24"
+                              className="border border-transparent hover:border-slate-300 focus:border-slate-400 rounded px-1 -mx-1 bg-transparent min-w-0 flex-1"
                             />
                             {normalizePhone(r.phone_number) && (
-                              <span className="inline-flex items-center gap-1">
+                              <span className="inline-flex items-center gap-1 shrink-0">
                                 <a
                                   href={`tel:+${normalizePhone(r.phone_number)}`}
                                   title="Call"
@@ -826,117 +1257,180 @@ export default function PaymentFollowupBranch({ branchId, branchName, canEdit })
                         ) : (
                           <PhoneActions phone={r.phone_number} />
                         )}
+                        {rowResizeHandle}
                       </td>
                       {canEdit ? (
                         <EditableCell
-                          className="p-3"
+                          className={cellCls}
+                          tdStyle={tdStyle}
                           value={r.area || ""}
+                          format={(v) => (
+                            <span className={textSpanCls} title={v || ""}>
+                              {v || "-"}
+                            </span>
+                          )}
                           onSave={(v) => saveField(r, "area", v)}
+                          rowResizeHandle={rowResizeHandle}
                         />
                       ) : (
-                        <td className="p-3">{r.area || "-"}</td>
-                      )}
-                      {canEdit ? (
-                        <EditableCell
-                          className="p-3 max-w-[160px]"
-                          value={r.location || ""}
-                          format={(v) => <TruncatedText text={v} chars={15} />}
-                          onSave={(v) => saveField(r, "location", v)}
-                        />
-                      ) : (
-                        <td className="p-3 max-w-[160px]">
-                          <TruncatedText text={r.location} chars={15} />
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden`}>
+                          <span className={textSpanCls} title={r.area || ""}>
+                            {r.area || "-"}
+                          </span>
+                          {rowResizeHandle}
                         </td>
                       )}
                       {canEdit ? (
                         <EditableCell
-                          className="p-3"
-                          type="date"
-                          value={r.last_bill || ""}
-                          onSave={(v) => saveField(r, "last_bill", v)}
+                          className={cellCls}
+                          tdStyle={tdStyle}
+                          value={r.location || ""}
+                          format={(v) => (
+                            <span className={textSpanCls} title={v || ""}>
+                              {v || "-"}
+                            </span>
+                          )}
+                          onSave={(v) => saveField(r, "location", v)}
+                          rowResizeHandle={rowResizeHandle}
                         />
                       ) : (
-                        <td className="p-3">{r.last_bill || "-"}</td>
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden`}>
+                          <span className={textSpanCls} title={r.location || ""}>
+                            {r.location || "-"}
+                          </span>
+                          {rowResizeHandle}
+                        </td>
                       )}
                       {canEdit ? (
                         <EditableCell
-                          className="p-3 text-right num"
+                          className={cellCls}
+                          tdStyle={tdStyle}
+                          type="date"
+                          value={r.last_bill || ""}
+                          onSave={(v) => saveField(r, "last_bill", v)}
+                          rowResizeHandle={rowResizeHandle}
+                        />
+                      ) : (
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden`}>
+                          <span className="block truncate">{r.last_bill || "-"}</span>
+                          {rowResizeHandle}
+                        </td>
+                      )}
+                      {canEdit ? (
+                        <EditableCell
+                          className={`${cellCls} text-right num`}
+                          tdStyle={tdStyle}
                           type="number"
                           value={r.received_amount}
                           format={fmt}
                           onSave={(v) => saveField(r, "received_amount", v)}
+                          rowResizeHandle={rowResizeHandle}
                         />
                       ) : (
-                        <td className="p-3 text-right num">{fmt(r.received_amount)}</td>
-                      )}
-                      {canEdit ? (
-                        <EditableCell
-                          className="p-3 text-right num"
-                          type="number"
-                          value={r.due_amount}
-                          format={fmt}
-                          onSave={(v) => saveField(r, "due_amount", v)}
-                        />
-                      ) : (
-                        <td className="p-3 text-right num">{fmt(r.due_amount)}</td>
-                      )}
-                      {canEdit ? (
-                        <EditableCell
-                          className="p-3"
-                          type="select"
-                          options={["Due", "Received"]}
-                          value={r.payment_status}
-                          onSave={(v) => saveField(r, "payment_status", v)}
-                        />
-                      ) : (
-                        <td className="p-3">{r.payment_status}</td>
-                      )}
-                      {canEdit ? (
-                        <EditableCell
-                          className="p-3 text-right num"
-                          type="number"
-                          value={r.ledger_due}
-                          format={fmt}
-                          onSave={(v) => saveField(r, "ledger_due", v)}
-                        />
-                      ) : (
-                        <td className="p-3 text-right num">{fmt(r.ledger_due)}</td>
-                      )}
-                      {canEdit ? (
-                        <EditableCell
-                          className="p-3 max-w-[160px]"
-                          value={r.note || ""}
-                          format={(v) => <TruncatedText text={v} words={3} />}
-                          onSave={(v) => saveField(r, "note", v)}
-                        />
-                      ) : (
-                        <td className="p-3 max-w-[160px]">
-                          <TruncatedText text={r.note} words={3} />
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden text-right num`}>
+                          {fmt(r.received_amount)}
+                          {rowResizeHandle}
                         </td>
                       )}
                       {canEdit ? (
                         <EditableCell
-                          className="p-3"
+                          className={`${cellCls} text-right num`}
+                          tdStyle={tdStyle}
+                          type="number"
+                          value={r.due_amount}
+                          format={fmt}
+                          onSave={(v) => saveField(r, "due_amount", v)}
+                          rowResizeHandle={rowResizeHandle}
+                        />
+                      ) : (
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden text-right num`}>
+                          {fmt(r.due_amount)}
+                          {rowResizeHandle}
+                        </td>
+                      )}
+                      {canEdit ? (
+                        <EditableCell
+                          className={cellCls}
+                          tdStyle={tdStyle}
+                          type="select"
+                          options={["Due", "Received"]}
+                          value={r.payment_status}
+                          onSave={(v) => saveField(r, "payment_status", v)}
+                          rowResizeHandle={rowResizeHandle}
+                        />
+                      ) : (
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden`}>
+                          {r.payment_status}
+                          {rowResizeHandle}
+                        </td>
+                      )}
+                      {canEdit ? (
+                        <EditableCell
+                          className={`${cellCls} text-right num`}
+                          tdStyle={tdStyle}
+                          type="number"
+                          value={r.ledger_due}
+                          format={fmt}
+                          onSave={(v) => saveField(r, "ledger_due", v)}
+                          rowResizeHandle={rowResizeHandle}
+                        />
+                      ) : (
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden text-right num`}>
+                          {fmt(r.ledger_due)}
+                          {rowResizeHandle}
+                        </td>
+                      )}
+                      {canEdit ? (
+                        <EditableCell
+                          className={cellCls}
+                          tdStyle={tdStyle}
+                          value={r.note || ""}
+                          format={(v) => (
+                            <span className={textSpanCls} title={v || ""}>
+                              {v || "-"}
+                            </span>
+                          )}
+                          onSave={(v) => saveField(r, "note", v)}
+                          rowResizeHandle={rowResizeHandle}
+                        />
+                      ) : (
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden`}>
+                          <span className={textSpanCls} title={r.note || ""}>
+                            {r.note || "-"}
+                          </span>
+                          {rowResizeHandle}
+                        </td>
+                      )}
+                      {canEdit ? (
+                        <EditableCell
+                          className={cellCls}
+                          tdStyle={tdStyle}
                           type="date"
                           value={latest === "-" ? "" : latest}
                           onSave={(v) => saveLatestFollowup(r, v)}
+                          rowResizeHandle={rowResizeHandle}
                         />
                       ) : (
-                        <td className="p-3">{latest}</td>
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden`}>
+                          <span className="block truncate">{latest}</span>
+                          {rowResizeHandle}
+                        </td>
                       )}
-                      <td className="p-3">
+                      <td style={tdStyle} className={`${cellCls} relative overflow-hidden`}>
                         <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${BADGE_TONE[priority]}`}>
                           {BADGE_LABEL[priority]}
                         </span>
+                        {rowResizeHandle}
                       </td>
                       {canEdit && (
-                        <td className="p-3 whitespace-nowrap space-x-2">
+                        <td style={tdStyle} className={`${cellCls} relative overflow-hidden whitespace-nowrap space-x-2`}>
                           <button onClick={() => startEdit(r)} className="text-xs text-blue-600 underline">
                             Edit
                           </button>
                           <button onClick={() => handleDelete(r)} className="text-xs text-red-600 underline">
                             Delete
                           </button>
+                          {rowResizeHandle}
                         </td>
                       )}
                     </tr>
@@ -1019,4 +1513,4 @@ function LabeledInput({ label, value, onChange, type = "text", required }) {
       />
     </div>
   );
-}
+      }
